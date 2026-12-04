@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinMask · 中文金融 AI 本地脱敏工作台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">FM</div>
+      <div>
+        <div class="brand-title">FinMask 中文金融 AI 脱敏网关</div>
+        <div class="brand-sub">Stage 0 本地原型 · 中文实体对齐 · Excel 保比例缩放 · 零明文审计</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span class="offline-badge">● 100% 本地离线运行 · 零外网请求</span>
+      <div class="mode-switch" role="group" aria-label="脱敏模式">
+        <button class="mode-btn active" data-mode="research" title="保留公开代码/指数/利率/久期，仅脱敏客户机构/人名/账号，金额保比例缩放">资管/投研模式</button>
+        <button class="mode-btn" data-mode="diligence" title="全量假名化（含证券代码）+ 金额缩放 + 日期统一偏移">尽调/保密模式</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="text-tab">1. 文本 / 纪要脱敏与还原</button>
+    <button class="tab-btn" data-tab="file-tab">2. Excel / Word 文件脱敏</button>
+    <button class="tab-btn" data-tab="audit-tab">3. 零明文审计 &amp; Vault 阅后即焚</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: TEXT -->
+    <section id="text-tab" class="tab-panel active">
+      <div class="toolbar">
+        <button id="btn-load-sample" class="btn secondary">载入虚构投决会纪要</button>
+        <button id="btn-analyze-text" class="btn primary">① 扫描识别（3秒复核）</button>
+        <button id="btn-mask-text" class="btn accent" disabled>② 确认脱敏并生成 Vault</button>
+        <span id="text-metrics" class="metrics-pill">等待扫描</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>原始敏感文本</h3>
+            <span class="hint">可粘贴任意会议纪要、合同条款或交易记录</span>
+          </div>
+          <textarea id="raw-text" rows="11" placeholder="粘贴需要发给 AI 分析的金融文本，或点击上方「载入虚构投决会纪要」..."></textarea>
+          <div class="custom-row">
+            <input id="custom-terms-input" type="text" placeholder="追加自定义敏感词（逗号分隔，如：内部代号A, 项目X）" />
+            <button id="btn-reanalyze-custom" class="btn secondary small">补充重扫</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>3 秒人工复核高亮预览</h3>
+            <span class="hint">勾选下方实体可实时控制是否脱敏</span>
+          </div>
+          <div id="highlight-preview" class="highlight-box empty">点击「① 扫描识别」后在此高亮显示命中实体与简称对齐情况</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>识别实体清单（全称 ↔ 简称自动归一）</h3>
+          <span class="hint">系统已自动保护证监会、沪深300、LPR 等公开金融词汇</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>启用</th>
+                <th>类型</th>
+                <th>主实体（全称）</th>
+                <th>关联简称 / 别名</th>
+                <th>脱敏占位符</th>
+                <th>命中次数</th>
+                <th>识别来源</th>
+              </tr>
+            </thead>
+            <tbody id="text-entity-tbody">
+              <tr><td colspan="7" class="muted">暂无识别记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>脱敏结果（可安全发给外部大模型）</h3>
+            <div class="head-actions">
+              <span id="current-session-badge" class="session-tag hidden"></span>
+              <button id="btn-copy-masked" class="btn secondary small" disabled>一键复制</button>
+            </div>
+          </div>
+          <textarea id="masked-text" rows="9" readonly placeholder="确认脱敏后在此生成安全文本..."></textarea>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>AI 回复本地无损还原</h3>
+            <button id="btn-restore-text" class="btn primary small" disabled>③ 本地还原真名</button>
+          </div>
+          <textarea id="ai-reply-text" rows="4" placeholder="把包含 [ORG_01]、[PER_01] 的 AI 分析结果粘贴到这里（默认可点「填充模拟 AI 回复」）..."></textarea>
+          <div class="restore-actions">
+            <button id="btn-fill-mock-ai" class="btn secondary small" disabled>填充模拟 AI 回复</button>
+          </div>
+          <textarea id="restored-text" rows="4" readonly placeholder="本地还原后的最终报告..."></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: FILES -->
+    <section id="file-tab" class="tab-panel">
+      <div class="toolbar">
+        <label class="btn secondary file-label">
+          选择本地 Excel / CSV / Word
+          <input id="file-input" type="file" accept=".xlsx,.csv,.docx" hidden />
+        </label>
+        <button id="btn-demo-xlsx" class="btn secondary">载入内置虚构 Excel 台账</button>
+        <button id="btn-demo-docx" class="btn secondary">载入内置虚构 Word 纪要</button>
+        <button id="btn-mask-file" class="btn accent" disabled>② 确认脱敏并生成下载</button>
+        <span id="file-status" class="metrics-pill">支持 .xlsx / .csv / .docx（断网可用）</span>
+      </div>
+
+      <div id="excel-col-card" class="card hidden">
+        <div class="card-head">
+          <h3>Excel 列级脱敏策略复核（金额保比例缩放 · 利率/公式保护）</h3>
+          <span class="hint">可手动切换每一列的脱敏策略；Excel 公式将被自动保护</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Sheet</th>
+                <th>列</th>
+                <th>表头</th>
+                <th>样例值</th>
+                <th>脱敏策略</th>
+                <th>判定依据</th>
+              </tr>
+            </thead>
+            <tbody id="excel-col-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>文件内识别实体清单</h3>
+          <span class="hint">多 Sheet / Word 页眉页脚与表格共享同一套实体映射</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>启用</th>
+                <th>类型</th>
+                <th>主实体</th>
+                <th>关联简称</th>
+                <th>占位符</th>
+                <th>次数</th>
+              </tr>
+            </thead>
+            <tbody id="file-entity-tbody">
+              <tr><td colspan="6" class="muted">请先上传或载入虚构示例文件</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>脱敏后效果 &amp; 占比不变性数学校验</h3>
+            <a id="btn-download-masked" class="btn primary small hidden" download>下载脱敏文件</a>
+          </div>
+          <div id="file-result-box" class="result-box muted">完成文件脱敏后，将在此展示随机缩放系数、公式保护与各行占比误差（&lt; 1e-9）</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>文件本地还原（Excel 金额回算 / Word 回填）</h3>
+          </div>
+          <div class="restore-file-box">
+            <div class="form-row">
+              <label>Session ID：</label>
+              <input id="restore-session-id" type="text" placeholder="自动填入最近脱敏的 Session ID" />
+            </div>
+            <div class="form-row">
+              <label class="btn secondary file-label">
+                上传已脱敏的文件进行还原
+                <input id="restore-file-input" type="file" accept=".xlsx,.csv,.docx" hidden />
+              </label>
+              <span id="restore-file-name" class="hint">未选择文件</span>
+            </div>
+            <button id="btn-restore-file" class="btn primary" disabled>执行本地还原</button>
+            <a id="btn-download-restored" class="btn accent hidden" download>下载还原后文件</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: AUDIT & VAULT -->
+    <section id="audit-tab" class="tab-panel">
+      <div class="toolbar">
+        <button id="btn-refresh-vaults" class="btn primary">刷新 Vault 与审计日志</button>
+        <span class="metrics-pill">安全承诺：审计日志仅记录实体类型计数，绝不落盘任何明文</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>本地加密 Vault 会话列表</h3>
+            <span class="hint">Fernet 对称加密存储在 .vault/ 目录，支持一键阅后即焚</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Session ID</th>
+                  <th>模式</th>
+                  <th>实体数</th>
+                  <th>缩放单元格</th>
+                  <th>创建时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="vault-tbody">
+                <tr><td colspan="6" class="muted">暂无会话</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>零明文审计日志 (audit.jsonl)</h3>
+            <span class="hint">可用于企业/合规团队留痕检查</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>Session</th>
+                  <th>类型</th>
+                  <th>模式</th>
+                  <th>命中统计（无明文）</th>
+                  <th>耗时</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="6" class="muted">暂无日志</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
