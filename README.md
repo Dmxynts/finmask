@@ -4,6 +4,12 @@
 
 **Offline Chinese Financial AI Privacy Gateway** — *Full↔Short Entity Linking · Ratio-Preserving Excel Scaling · Zero-Plaintext Audit & Burn-After-Reading*
 
+![FinMask 3秒看懂脱敏与还原对比](assets/comparison.png)
+
+### 断网全流程演示（5-Step Offline Workflow）
+
+![FinMask 纯离线脱敏工作流演示](assets/demo.gif)
+
 ---
 
 ## 为什么做 FinMask？（Why FinMask?）
