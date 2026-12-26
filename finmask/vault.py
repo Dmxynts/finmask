@@ -154,11 +154,11 @@ class LocalVault:
                 continue
         return items
 
-    def burn(self, session_id: str) -> bool:
-        """Overwrite vault bytes with zeros before unlinking (一键阅后即焚)."""
+    def burn_with_certificate(self, session_id: str) -> dict[str, Any] | None:
+        """Overwrite vault bytes with zeros, unlink, and return a zero-plaintext destruction certificate."""
         path = self._session_path(session_id)
         if not path.exists():
-            return False
+            return None
         size = path.stat().st_size
         if size > 0:
             with path.open("r+b") as f:
@@ -166,7 +166,29 @@ class LocalVault:
                 f.flush()
                 os.fsync(f.fileno())
         path.unlink()
-        return True
+        cert = {
+            "session_id": session_id,
+            "burned_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            "overwritten_bytes": size,
+            "method": "ZERO_OVERWRITE_FSYNC_UNLINK",
+            "status": "DESTROYED",
+        }
+        # Record destruction event in zero-plaintext audit log as well
+        self.append_audit(
+            AuditRecord(
+                session_id=session_id,
+                timestamp=cert["burned_at"],
+                mode="vault_burn",
+                input_type="vault",
+                entity_counts={},
+                processing_nature="destroyed",
+            )
+        )
+        return cert
+
+    def burn(self, session_id: str) -> bool:
+        """Overwrite vault bytes with zeros before unlinking (一键阅后即焚)."""
+        return self.burn_with_certificate(session_id) is not None
 
     def append_audit(self, record: AuditRecord) -> None:
         """Append metadata-only audit entry (strictly zero plaintext)."""

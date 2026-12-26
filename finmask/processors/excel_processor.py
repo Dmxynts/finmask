@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import re
+import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +16,7 @@ from typing import Any, Iterable
 import openpyxl
 from openpyxl.utils import get_column_letter
 
+from finmask.compliance import annotate_plan_entities, assess_plan
 from finmask.engine import FinMaskEngine, shift_date_string
 from finmask.models import (
     AuditRecord,
@@ -22,7 +25,7 @@ from finmask.models import (
     MaskMode,
     MaskPlan,
 )
-from finmask.vault import VaultSession
+from finmask.vault import VaultSession, _generate_date_shift_days, _generate_scale_factor
 
 _KEEP_HEADER_RE = re.compile(
     r"(率|%|比例|占比|权重|久期|凸性|期限|年限|评级|分位|排名|序号|编号|代码|净价|全价|转股价|溢价|YTM|DV01|PE|PB|ROE|EPS|数量|笔数)",
@@ -256,6 +259,8 @@ def analyze_excel(
         date_shift_enabled=(mode == MaskMode.DILIGENCE),
         duration_ms=elapsed_ms,
     )
+    annotate_plan_entities(plan)
+    plan.compliance_summary = assess_plan(plan, irreversible=False)
     return plan, previews
 
 
@@ -265,7 +270,8 @@ def mask_excel(
     out_path: str | Path,
     plan: MaskPlan,
     session_id: str | None = None,
-) -> tuple[VaultSession, AuditRecord, dict[str, Any]]:
+    irreversible: bool = False,
+) -> tuple[VaultSession | None, AuditRecord, dict[str, Any]]:
     """Mask an .xlsx or .csv file using `plan` and return vault session, audit, and invariance proof."""
     t0 = time.perf_counter()
     p = Path(path)
@@ -273,15 +279,30 @@ def mask_excel(
     out.parent.mkdir(parents=True, exist_ok=True)
     ext = p.suffix.lower()
 
-    orig_to_ph, ph_to_orig, counts = engine._build_mapping_from_groups(plan.entities)
-    sess = engine.vault.new_session(
-        mode=plan.mode.value,
-        placeholder_to_orig=ph_to_orig,
-        orig_to_placeholder=orig_to_ph,
-        session_id=session_id,
+    use_irrev = irreversible or plan.irreversible
+    annotate_plan_entities(plan)
+    summary = assess_plan(plan, irreversible=use_irrev)
+    plan.compliance_summary = summary
+    input_hash = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+
+    orig_to_ph, ph_to_orig, counts = engine._build_mapping_from_groups(
+        plan.entities, irreversible=use_irrev, mode=plan.mode
     )
-    k = sess.scale_factor
-    delta_days = sess.date_shift_days
+    if use_irrev:
+        sess: VaultSession | None = None
+        k = _generate_scale_factor()
+        delta_days = _generate_date_shift_days()
+        rec_sid = f"ANON-{secrets.token_hex(4)}"
+    else:
+        sess = engine.vault.new_session(
+            mode=plan.mode.value,
+            placeholder_to_orig=ph_to_orig,
+            orig_to_placeholder=orig_to_ph,
+            session_id=session_id,
+        )
+        k = sess.scale_factor
+        delta_days = sess.date_shift_days
+        rec_sid = sess.session_id
 
     col_action_map: dict[tuple[str, int], str] = {
         (cp.sheet, cp.col_idx): cp.action for cp in plan.column_plans
@@ -462,17 +483,18 @@ def mask_excel(
 
         wb.save(out)
 
-    sess.excel_metadata["scaled_cells"] = scaled_cells
-    sess.excel_metadata["shifted_dates"] = shifted_dates
-    sess.excel_metadata["file_ext"] = ext
-    engine.vault.save_session(sess)
+    if sess is not None:
+        sess.excel_metadata["scaled_cells"] = scaled_cells
+        sess.excel_metadata["shifted_dates"] = shifted_dates
+        sess.excel_metadata["file_ext"] = ext
+        engine.vault.save_session(sess)
 
     if shifted_dates:
         counts[EntityType.DATE.value] = len(shifted_dates)
 
     duration_ms = round((time.perf_counter() - t0) * 1000 + plan.duration_ms, 2)
     audit = AuditRecord(
-        session_id=sess.session_id,
+        session_id=rec_sid,
         timestamp=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         mode=plan.mode.value,
         input_type="csv" if ext == ".csv" else "xlsx",
@@ -480,13 +502,18 @@ def mask_excel(
         scaled_cells_count=len(scaled_cells),
         shifted_dates_count=len(shifted_dates),
         duration_ms=duration_ms,
+        max_jrt0197_level=summary["max_jrt0197_level"],
+        level_breakdown=summary["level_breakdown"],
+        processing_nature=summary["processing_nature"],
+        input_sha256=input_hash,
     )
     engine.vault.append_audit(audit)
     details = {
         "ratio_proofs": ratio_proofs,
         "preview_after": preview_after,
-        "scale_factor": k,
-        "date_shift_days": delta_days,
+        "scale_factor": k if not use_irrev else None,
+        "date_shift_days": delta_days if not use_irrev else None,
+        "compliance_summary": summary,
     }
     return sess, audit, details
 

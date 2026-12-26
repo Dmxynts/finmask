@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
+from finmask.compliance import annotate_plan_entities, assess_plan, irreversible_tag_for
 from finmask.models import (
     AuditRecord,
     Detection,
@@ -119,15 +122,25 @@ class FinMaskEngine:
             whitelist_terms=whitelist_terms,
             backend=backend,
         )
-        return MaskPlan(
+        plan = MaskPlan(
             mode=mode,
             entities=groups,
             detections=expanded[0] if expanded else [],
             date_shift_enabled=(mode == MaskMode.DILIGENCE),
             duration_ms=elapsed_ms,
         )
+        annotate_plan_entities(plan)
+        plan.compliance_summary = assess_plan(plan, irreversible=False)
+        return plan
 
-    def _build_mapping_from_groups(self, groups: list[EntityGroup]) -> tuple[dict[str, str], dict[str, str], dict[str, int]]:
+    def _build_mapping_from_groups(
+        self,
+        groups: list[EntityGroup],
+        irreversible: bool = False,
+        mode: MaskMode = MaskMode.RESEARCH,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, int]]:
+        from finmask.compliance import classify_entity
+
         orig_to_ph: dict[str, str] = {}
         ph_to_orig: dict[str, str] = {}
         counts: dict[str, int] = {}
@@ -135,10 +148,15 @@ class FinMaskEngine:
             if not g.enabled:
                 continue
             counts[g.entity_type.value] = counts.get(g.entity_type.value, 0) + g.count
+            tag = classify_entity(g.entity_type, mode=mode)
+            lvl = g.jrt0197_level or tag.jrt0197_level
             for form in g.all_forms():
-                ph = g.placeholder_for(form)
-                orig_to_ph[form] = ph
-                ph_to_orig[ph] = form
+                if irreversible:
+                    orig_to_ph[form] = irreversible_tag_for(g.entity_type, lvl)
+                else:
+                    ph = g.placeholder_for(form)
+                    orig_to_ph[form] = ph
+                    ph_to_orig[ph] = form
         return orig_to_ph, ph_to_orig, counts
 
     def replace_text_using_mapping(
@@ -181,33 +199,58 @@ class FinMaskEngine:
         text: str,
         plan: MaskPlan,
         session_id: str | None = None,
-    ) -> tuple[str, VaultSession, AuditRecord]:
+        irreversible: bool = False,
+    ) -> tuple[str, VaultSession | None, AuditRecord]:
         t0 = time.perf_counter()
-        orig_to_ph, ph_to_orig, counts = self._build_mapping_from_groups(plan.entities)
-        sess = self.vault.new_session(
-            mode=plan.mode.value,
-            placeholder_to_orig=ph_to_orig,
-            orig_to_placeholder=orig_to_ph,
-            session_id=session_id,
-        )
+        use_irrev = irreversible or plan.irreversible
+        annotate_plan_entities(plan)
+        summary = assess_plan(plan, irreversible=use_irrev)
+        plan.compliance_summary = summary
 
-        date_delta = sess.date_shift_days if plan.date_shift_enabled else None
-        date_shifted_to_orig: dict[str, str] = {}
-        masked_text, shifted_count = self.replace_text_using_mapping(
-            text,
-            orig_to_ph,
-            date_shift_days=date_delta,
-            date_orig_to_ph=date_shifted_to_orig,
+        orig_to_ph, ph_to_orig, counts = self._build_mapping_from_groups(
+            plan.entities, irreversible=use_irrev, mode=plan.mode
         )
+        input_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
-        if date_shifted_to_orig:
-            sess.excel_metadata["text_shifted_dates"] = date_shifted_to_orig
-            self.vault.save_session(sess)
-            counts[EntityType.DATE.value] = shifted_count
+        if use_irrev:
+            anon_sid = f"ANON-{secrets.token_hex(4)}"
+            from finmask.vault import _generate_date_shift_days
+
+            date_delta = _generate_date_shift_days() if plan.date_shift_enabled else None
+            masked_text, shifted_count = self.replace_text_using_mapping(
+                text,
+                orig_to_ph,
+                date_shift_days=date_delta,
+                date_orig_to_ph=None,
+            )
+            if shifted_count:
+                counts[EntityType.DATE.value] = shifted_count
+            sess: VaultSession | None = None
+            rec_sid = anon_sid
+        else:
+            sess = self.vault.new_session(
+                mode=plan.mode.value,
+                placeholder_to_orig=ph_to_orig,
+                orig_to_placeholder=orig_to_ph,
+                session_id=session_id,
+            )
+            date_delta = sess.date_shift_days if plan.date_shift_enabled else None
+            date_shifted_to_orig: dict[str, str] = {}
+            masked_text, shifted_count = self.replace_text_using_mapping(
+                text,
+                orig_to_ph,
+                date_shift_days=date_delta,
+                date_orig_to_ph=date_shifted_to_orig,
+            )
+            if date_shifted_to_orig:
+                sess.excel_metadata["text_shifted_dates"] = date_shifted_to_orig
+                self.vault.save_session(sess)
+                counts[EntityType.DATE.value] = shifted_count
+            rec_sid = sess.session_id
 
         duration_ms = round((time.perf_counter() - t0) * 1000 + plan.duration_ms, 2)
         audit = AuditRecord(
-            session_id=sess.session_id,
+            session_id=rec_sid,
             timestamp=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
             mode=plan.mode.value,
             input_type="text",
@@ -215,6 +258,10 @@ class FinMaskEngine:
             scaled_cells_count=0,
             shifted_dates_count=shifted_count,
             duration_ms=duration_ms,
+            max_jrt0197_level=summary["max_jrt0197_level"],
+            level_breakdown=summary["level_breakdown"],
+            processing_nature=summary["processing_nature"],
+            input_sha256=input_hash,
         )
         self.vault.append_audit(audit)
         return masked_text, sess, audit

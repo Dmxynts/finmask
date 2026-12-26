@@ -37,9 +37,12 @@
 3. **Excel / CSV 保比例数值缩放 & Word 全域无损回填**
    * 自动识别列属性（`scale` 金额缩放 / `keep` 利率占比指标保留 / `date_shift` 日期偏移 / `text_mask` 实体脱敏），**严格跳过 `=` 开头的 Excel 公式**，并输出各行占比不变性数学校验报告。
    * `.docx` 覆盖正文、嵌套表格、页眉页脚，兼容跨 XML Run 切分实体的完整替换与还原。
-4. **本地加密 Vault & 零明文审计**
-   * 使用本地密钥对会话映射文件进行 Fernet 对称加密（`.vault/*.vault`），支持 **一键阅后即焚**（先全零覆写再删档）。
-   * 审计日志（`.vault/audit.jsonl`）仅记录时间、模式、实体类型计数与耗时，**绝不落盘任何明文**。
+4. **本地加密 Vault & 零明文审计 & 销毁回执**
+   * 使用本地密钥对会话映射文件进行 Fernet 对称加密（`.vault/*.vault`），支持 **一键阅后即焚**（先全零覆写再 `fsync` 删档），并输出无明文**合规销毁回执（Certificate of Destruction）**。
+   * 审计日志（`.vault/audit.jsonl`）记录时间、模式、**最高数据级别 (`max_jrt0197_level`)**、**处理性质 (`reversible_deid` / `irreversible_anon` / `destroyed`)**、**输入 SHA-256 摘要**与实体类型计数，**绝不落盘任何明文**。
+5. **v0.2 金融数据合规分级与不可逆匿名化**
+   * **多标准实体分级标注**：自动为每组识别实体贴上 **JR/T 0197—2020（L1–L4）**、**JR/T 0158—2018（1–4 级）** 与 **金规〔2024〕24号** 分类标签，并基于最高等级动态提示 AI 通道建议（本地模型 / ZDR 零留存企业接口 / 匿名化）。
+   * **不可逆匿名化模式（`--irreversible` / Web UI 勾选开关）**：对齐《个人信息保护法》第 4 / 51 / 73 条——明确区分“可逆去标识化（仍属受控个人信息）”与“不可逆匿名化（不生成 `.vault` 映射文件、直接丢弃 Excel 缩放系数 `k` 但仍保留各行占比）”。
 
 ---
 
@@ -68,33 +71,36 @@ finmask serve
 ### 常用 CLI 命令
 
 ```bash
-# 脱敏文件（支持 .txt / .xlsx / .csv / .docx）
+# 可逆去标识化脱敏（支持 .txt / .xlsx / .csv / .docx）
 finmask mask samples/虚构_固收资管持仓台账.xlsx --mode research
+
+# 不可逆匿名化（不落盘 Vault 映射表，Excel 仍保持占比不变）
+finmask mask samples/虚构_固收资管持仓台账.xlsx --mode diligence --irreversible
 
 # 使用 Vault Session ID 无损还原文件
 finmask restore samples/虚构_固收资管持仓台账.masked.xlsx -s <SESSION_ID>
 
-# 查看本地 Vault 会话与一键阅后即焚
+# 查看本地 Vault 会话与一键阅后即焚（输出销毁回执）
 finmask vault list
 finmask vault burn <SESSION_ID>
 
-# 运行 Stage-0 端到端基准评测
+# 运行端到端基准评测
 finmask bench
 ```
 
 ---
 
-## Stage-0 实测 Benchmark（100% 虚构数据集）
+## 实测 Benchmark（v0.2 · 100% 虚构数据集）
 
 运行 `finmask bench` 与 `pytest -v` 实测结果：
 
 | 评测项 | 模式 | 核心指标 | 耗时 |
 | :--- | :--- | :--- | :--- |
-| 虚构投决会文本 | `research` | 敏感实体召回 **24/24 (100.0%)** · 公开金融词误杀 **0** · 还原一致 **`True`** | `568.00 ms`（首轮加载词典） |
-| 虚构投决会文本 | `diligence` | 敏感实体召回 **24/24 (100.0%)** · 公开金融词误杀 **0** · 还原一致 **`True`** | `19.18 ms`（热态） |
-| 双 Sheet 含公式 Excel | `research` / `diligence` | 各行占比最大误差 **`5.55e-17` / `2.78e-17`** · 公式完好 · 金额无损还原 | `32.47 ~ 36.00 ms` |
-| Word 纪要（含页眉页脚表格） | `diligence` | 页眉/正文/表格全部脱敏 · 全文无损还原一致 **`True`** | `62.13 ms` |
-| 自动化测试套件 (`pytest -v`) | 全部模块 | **10 / 10 passed**（含静态资源零外链校验、Vault 焚毁与 FastAPI 上传下载） | `2.48 s` |
+| 虚构投决会文本 | `research` | 敏感实体召回 **24/24 (100.0%)** · 公开金融词误杀 **0** · 还原一致 **`True`** | `563.00 ms`（首轮加载词典） |
+| 虚构投决会文本 | `diligence` | 敏感实体召回 **24/24 (100.0%)** · 公开金融词误杀 **0** · 还原一致 **`True`** | `11.38 ms`（热态） |
+| 双 Sheet 含公式 Excel | `research` / `diligence` | 各行占比最大误差 **`1.39e-17` / `0.00e+00`** · 公式完好 · 金额无损还原 | `30.70 ~ 30.99 ms` |
+| Word 纪要（含页眉页脚表格） | `diligence` | 页眉/正文/表格全部脱敏 · 全文无损还原一致 **`True`** | `59.72 ms` |
+| 自动化测试套件 (`pytest -v`) | 全部模块 | **13 / 13 passed**（含 JR/T 0197 分级、不可逆匿名化无 Vault 验证、销毁回执与静态资源零外链校验） | `6.05 s` |
 
 ---
 

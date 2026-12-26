@@ -41,6 +41,7 @@ class MaskTextReq(BaseModel):
     mode: str = "research"
     entities: list[dict[str, Any]]
     date_shift_enabled: bool = False
+    irreversible: bool = False
 
 
 class RestoreTextReq(BaseModel):
@@ -54,6 +55,7 @@ class MaskFileReq(BaseModel):
     entities: list[dict[str, Any]]
     column_plans: list[dict[str, Any]] = Field(default_factory=list)
     date_shift_enabled: bool = False
+    irreversible: bool = False
 
 
 def create_app(vault_dir: str | Path | None = None, work_dir: str | Path | None = None) -> FastAPI:
@@ -107,12 +109,15 @@ def create_app(vault_dir: str | Path | None = None, work_dir: str | Path | None 
             mode=mode,
             entities=groups,
             date_shift_enabled=req.date_shift_enabled,
+            irreversible=req.irreversible,
         )
-        masked_text, sess, audit = engine.apply_text(req.text, plan)
+        masked_text, sess, audit = engine.apply_text(req.text, plan, irreversible=req.irreversible)
         return {
             "masked_text": masked_text,
-            "session_id": sess.session_id,
-            "date_shift_days": sess.date_shift_days if req.date_shift_enabled else 0,
+            "session_id": sess.session_id if sess else audit.session_id,
+            "reversible": sess is not None,
+            "date_shift_days": (sess.date_shift_days if (sess and req.date_shift_enabled) else 0),
+            "compliance_summary": plan.compliance_summary,
             "audit": audit.to_dict(),
         }
 
@@ -203,6 +208,7 @@ def create_app(vault_dir: str | Path | None = None, work_dir: str | Path | None 
             entities=groups,
             column_plans=col_plans,
             date_shift_enabled=req.date_shift_enabled,
+            irreversible=req.irreversible,
         )
 
         out_tok = secrets.token_hex(8)
@@ -211,22 +217,26 @@ def create_app(vault_dir: str | Path | None = None, work_dir: str | Path | None 
         ext = src.suffix.lower()
 
         if ext in (".xlsx", ".csv"):
-            sess, audit, details = mask_excel(engine, src, out_path, plan)
+            sess, audit, details = mask_excel(engine, src, out_path, plan, irreversible=req.irreversible)
             file_tokens[out_tok] = out_path
             return {
-                "session_id": sess.session_id,
+                "session_id": sess.session_id if sess else audit.session_id,
+                "reversible": sess is not None,
                 "download_token": out_tok,
                 "filename": out_name,
+                "compliance_summary": plan.compliance_summary,
                 "audit": audit.to_dict(),
                 "details": details,
             }
         if ext == ".docx":
-            sess, audit, masked_preview = mask_docx(engine, src, out_path, plan)
+            sess, audit, masked_preview = mask_docx(engine, src, out_path, plan, irreversible=req.irreversible)
             file_tokens[out_tok] = out_path
             return {
-                "session_id": sess.session_id,
+                "session_id": sess.session_id if sess else audit.session_id,
+                "reversible": sess is not None,
                 "download_token": out_tok,
                 "filename": out_name,
+                "compliance_summary": plan.compliance_summary,
                 "audit": audit.to_dict(),
                 "masked_preview": masked_preview,
             }
@@ -279,10 +289,10 @@ def create_app(vault_dir: str | Path | None = None, work_dir: str | Path | None 
 
     @app.delete("/api/vaults/{session_id}")
     def api_burn_vault(session_id: str) -> dict[str, Any]:
-        ok = engine.vault.burn(session_id)
-        if not ok:
+        cert = engine.vault.burn_with_certificate(session_id)
+        if cert is None:
             raise HTTPException(status_code=404, detail="Session not found")
-        return {"burned": True, "session_id": session_id}
+        return {"burned": True, "session_id": session_id, "certificate": cert}
 
     @app.get("/api/audit")
     def api_audit() -> dict[str, Any]:

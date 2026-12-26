@@ -81,7 +81,21 @@
     $("btn-mask-text").disabled = false;
   }
 
+  function renderComplianceBanner(elId, summary) {
+    const el = $(elId);
+    if (!el || !summary || !summary.max_jrt0197_level) return;
+    el.className = `compliance-banner lvl-${summary.max_jrt0197_level}`;
+    if (summary.processing_nature === "irreversible_anon") {
+      el.className = "compliance-banner lvl-ok";
+    }
+    el.innerHTML =
+      `<strong>JR/T 0197 最高等级：<span class="lvl-badge ${escapeHtml(summary.max_jrt0197_level)}">${escapeHtml(summary.max_jrt0197_level)}</span></strong>` +
+      ` &nbsp;|&nbsp; <strong>处理性质：</strong>${escapeHtml(summary.processing_nature_label || "")}` +
+      `<div style="margin-top:4px;font-size:12px;"><strong>通道建议：</strong>${escapeHtml(summary.channel_recommendation || "")}</div>`;
+  }
+
   function renderTextPlan(rawText, plan) {
+    renderComplianceBanner("text-compliance-banner", plan.compliance_summary);
     const enabledForms = new Set();
     for (const ent of plan.entities) {
       if (ent.enabled) {
@@ -114,16 +128,18 @@
     // Entity table
     const tbody = $("text-entity-tbody");
     if (!plan.entities.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted">未发现敏感实体</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="muted">未发现敏感实体</td></tr>`;
     } else {
       tbody.innerHTML = plan.entities
         .map((ent, idx) => {
           const aliasHtml = ent.aliases.length
             ? ent.aliases.map((a) => `<span class="pill">${escapeHtml(a)} → ${escapeHtml(ent.alias_placeholders[a] || "")}</span>`).join(" ")
             : `<span class="hint">-</span>`;
+          const lvl = ent.jrt0197_level || "L2";
           return `
             <tr>
               <td><input type="checkbox" class="ent-toggle" data-idx="${idx}" ${ent.enabled ? "checked" : ""} /></td>
+              <td><span class="lvl-badge ${escapeHtml(lvl)}" title="${escapeHtml(ent.jrt0158_level || "")} / ${escapeHtml(ent.nfra_category || "")}">${escapeHtml(lvl)}</span></td>
               <td><span class="pill">${escapeHtml(ent.entity_type)}</span></td>
               <td><strong>${escapeHtml(ent.canonical)}</strong></td>
               <td>${aliasHtml}</td>
@@ -151,6 +167,7 @@
   // Mask text
   $("btn-mask-text").addEventListener("click", async () => {
     if (!textPlan) return;
+    const irrev = $("text-irreversible").checked;
     const res = await fetch("/api/mask/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -159,17 +176,24 @@
         mode: currentMode,
         entities: textPlan.entities,
         date_shift_enabled: textPlan.date_shift_enabled,
+        irreversible: irrev,
       }),
     });
     const data = await res.json();
     $("masked-text").value = data.masked_text;
-    lastSessionId = data.session_id;
-    $("current-session-badge").textContent = `Session: ${data.session_id}`;
+    renderComplianceBanner("text-compliance-banner", data.compliance_summary);
+    lastSessionId = data.reversible ? data.session_id : "";
+    $("current-session-badge").textContent = data.reversible
+      ? `Vault Session: ${data.session_id}`
+      : `不可逆匿名化 (${data.session_id} · 无 Vault)`;
     $("current-session-badge").classList.remove("hidden");
-    $("restore-session-id").value = data.session_id;
+    $("restore-session-id").value = lastSessionId;
     $("btn-copy-masked").disabled = false;
-    $("btn-restore-text").disabled = false;
-    $("btn-fill-mock-ai").disabled = false;
+    $("btn-restore-text").disabled = !data.reversible;
+    $("btn-fill-mock-ai").disabled = !data.reversible;
+    if (!data.reversible) {
+      $("restored-text").value = "（已开启不可逆匿名化，本地未落盘 Vault 映射表，不支持还原。）";
+    }
   });
 
   $("btn-copy-masked").addEventListener("click", async () => {
@@ -253,6 +277,7 @@
     fileState.previews = data.previews || [];
 
     $("file-status").textContent = `已解析：${data.filename} | 耗时 ${data.plan.duration_ms} ms | 模式: ${currentMode === "research" ? "资管/投研" : "尽调/保密"}`;
+    renderComplianceBanner("file-compliance-banner", data.plan.compliance_summary);
     $("btn-mask-file").disabled = false;
     $("btn-download-masked").classList.add("hidden");
 
@@ -293,16 +318,18 @@
     // File entities
     const entTbody = $("file-entity-tbody");
     if (!data.plan.entities.length) {
-      entTbody.innerHTML = `<tr><td colspan="6" class="muted">未发现敏感实体</td></tr>`;
+      entTbody.innerHTML = `<tr><td colspan="7" class="muted">未发现敏感实体</td></tr>`;
     } else {
       entTbody.innerHTML = data.plan.entities
         .map((ent, idx) => {
           const aliasHtml = ent.aliases.length
             ? ent.aliases.map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join(" ")
             : `<span class="hint">-</span>`;
+          const lvl = ent.jrt0197_level || "L2";
           return `
             <tr>
               <td><input type="checkbox" class="file-ent-toggle" data-idx="${idx}" ${ent.enabled ? "checked" : ""} /></td>
+              <td><span class="lvl-badge ${escapeHtml(lvl)}" title="${escapeHtml(ent.jrt0158_level || "")}">${escapeHtml(lvl)}</span></td>
               <td><span class="pill">${escapeHtml(ent.entity_type)}</span></td>
               <td><strong>${escapeHtml(ent.canonical)}</strong></td>
               <td>${aliasHtml}</td>
@@ -322,6 +349,7 @@
 
   $("btn-mask-file").addEventListener("click", async () => {
     if (!fileState.token || !fileState.plan) return;
+    const irrev = $("file-irreversible").checked;
     const res = await fetch("/api/mask/file", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -331,10 +359,12 @@
         entities: fileState.plan.entities,
         column_plans: fileState.plan.column_plans || [],
         date_shift_enabled: fileState.plan.date_shift_enabled,
+        irreversible: irrev,
       }),
     });
     const data = await res.json();
-    $("restore-session-id").value = data.session_id;
+    renderComplianceBanner("file-compliance-banner", data.compliance_summary);
+    $("restore-session-id").value = data.reversible ? data.session_id : "";
 
     const dlBtn = $("btn-download-masked");
     dlBtn.href = `/api/download/${data.download_token}`;
@@ -344,14 +374,15 @@
     const box = $("file-result-box");
     box.classList.remove("muted");
     if (data.details && data.details.ratio_proofs) {
+      const kLabel = data.details.scale_factor === null ? "已丢弃（不可逆）" : data.details.scale_factor;
       const proofs = data.details.ratio_proofs
         .map(
           (rp) =>
-            `<li><strong>${escapeHtml(rp.sheet)} · ${escapeHtml(rp.header)}</strong>：缩放前合计 ${rp.before_sum} → 缩放后合计 ${rp.after_sum}（系数 k=${rp.scale_factor}），各行占比最大误差 = <code>${rp.max_ratio_error.toExponential(2)}</code></li>`
+            `<li><strong>${escapeHtml(rp.sheet)} · ${escapeHtml(rp.header)}</strong>：缩放前合计 ${rp.before_sum} → 缩放后合计 ${rp.after_sum}（系数 k=${kLabel}），各行占比最大误差 = <code>${rp.max_ratio_error.toExponential(2)}</code></li>`
         )
         .join("");
       box.innerHTML =
-        `<div><strong>Session ID：</strong><code>${escapeHtml(data.session_id)}</code> | <strong>随机缩放系数 k：</strong><code>${data.details.scale_factor}</code> | <strong>缩放单元格：</strong>${data.audit.scaled_cells_count} | <strong>日期偏移：</strong>${data.audit.shifted_dates_count}</div>` +
+        `<div><strong>Session ID：</strong><code>${escapeHtml(data.session_id)}</code> | <strong>缩放系数 k：</strong><code>${kLabel}</code> | <strong>缩放单元格：</strong>${data.audit.scaled_cells_count} | <strong>日期偏移：</strong>${data.audit.shifted_dates_count}</div>` +
         `<ul>${proofs || "<li>无数值缩放列</li>"}</ul>`;
     } else {
       box.innerHTML =
@@ -414,7 +445,16 @@
       vBody.querySelectorAll(".burn-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const sid = btn.dataset.sid;
-          await fetch(`/api/vaults/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          const bRes = await fetch(`/api/vaults/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          const bData = await bRes.json();
+          if (bData.certificate) {
+            const cb = $("burn-cert-banner");
+            cb.classList.remove("hidden");
+            cb.innerHTML =
+              `<strong>✓ 合规销毁回执（Certificate of Destruction）</strong>：` +
+              `Session <code>${escapeHtml(bData.certificate.session_id)}</code> 已于 ${escapeHtml(bData.certificate.burned_at)} ` +
+              `全零覆写 <code>${bData.certificate.overwritten_bytes}</code> bytes 并解除链接（状态：${escapeHtml(bData.certificate.status)}）。`;
+          }
           refreshAuditAndVaults();
         });
       });
@@ -425,18 +465,25 @@
       aBody.innerHTML = `<tr><td colspan="6" class="muted">暂无审计记录</td></tr>`;
     } else {
       aBody.innerHTML = aData.records
-        .map(
-          (r) => `
+        .map((r) => {
+          const lvl = r.max_jrt0197_level || "L1";
+          const natureMap = {
+            reversible_deid: "可逆去标识化",
+            irreversible_anon: "不可逆匿名化",
+            destroyed: "Vault已销毁",
+          };
+          const natureLabel = natureMap[r.processing_nature] || r.processing_nature || "-";
+          return `
           <tr>
             <td>${escapeHtml(r.timestamp)}</td>
             <td><code>${escapeHtml(r.session_id)}</code></td>
-            <td>${escapeHtml(r.input_type)}</td>
-            <td>${escapeHtml(r.mode)}</td>
+            <td><span class="lvl-badge ${escapeHtml(lvl)}">${escapeHtml(lvl)}</span></td>
+            <td>${escapeHtml(natureLabel)}</td>
             <td><code>${escapeHtml(JSON.stringify(r.entity_counts))}</code></td>
             <td>${r.duration_ms} ms</td>
           </tr>
-        `
-        )
+        `;
+        })
         .join("");
     }
   }

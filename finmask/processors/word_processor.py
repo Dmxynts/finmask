@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,9 +15,10 @@ from docx import Document
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from finmask.compliance import annotate_plan_entities, assess_plan
 from finmask.engine import FinMaskEngine, shift_date_string
 from finmask.models import AuditRecord, EntityType, MaskMode, MaskPlan
-from finmask.vault import VaultSession
+from finmask.vault import VaultSession, _generate_date_shift_days
 
 
 def _iter_table_paragraphs(table: Table) -> Iterable[Paragraph]:
@@ -119,6 +122,8 @@ def analyze_docx(
         date_shift_enabled=(mode == MaskMode.DILIGENCE),
         duration_ms=elapsed_ms,
     )
+    annotate_plan_entities(plan)
+    plan.compliance_summary = assess_plan(plan, irreversible=False)
     preview_text = "\n".join(texts[:30])
     return plan, preview_text
 
@@ -129,22 +134,38 @@ def mask_docx(
     out_path: str | Path,
     plan: MaskPlan,
     session_id: str | None = None,
-) -> tuple[VaultSession, AuditRecord, str]:
+    irreversible: bool = False,
+) -> tuple[VaultSession | None, AuditRecord, str]:
     """Mask all text surfaces in a .docx file and save masked copy."""
     t0 = time.perf_counter()
-    doc = Document(str(path))
+    p = Path(path)
+    doc = Document(str(p))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    orig_to_ph, ph_to_orig, counts = engine._build_mapping_from_groups(plan.entities)
-    sess = engine.vault.new_session(
-        mode=plan.mode.value,
-        placeholder_to_orig=ph_to_orig,
-        orig_to_placeholder=orig_to_ph,
-        session_id=session_id,
-    )
+    use_irrev = irreversible or plan.irreversible
+    annotate_plan_entities(plan)
+    summary = assess_plan(plan, irreversible=use_irrev)
+    plan.compliance_summary = summary
+    input_hash = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
 
-    date_delta = sess.date_shift_days if plan.date_shift_enabled else None
+    orig_to_ph, ph_to_orig, counts = engine._build_mapping_from_groups(
+        plan.entities, irreversible=use_irrev, mode=plan.mode
+    )
+    if use_irrev:
+        sess: VaultSession | None = None
+        date_delta = _generate_date_shift_days() if plan.date_shift_enabled else None
+        rec_sid = f"ANON-{secrets.token_hex(4)}"
+    else:
+        sess = engine.vault.new_session(
+            mode=plan.mode.value,
+            placeholder_to_orig=ph_to_orig,
+            orig_to_placeholder=orig_to_ph,
+            session_id=session_id,
+        )
+        date_delta = sess.date_shift_days if plan.date_shift_enabled else None
+        rec_sid = sess.session_id
+
     date_shifted_to_orig: dict[str, str] = {}
     shifted_total = 0
 
@@ -153,23 +174,26 @@ def mask_docx(
             s,
             orig_to_ph,
             date_shift_days=date_delta,
-            date_orig_to_ph=date_shifted_to_orig,
+            date_orig_to_ph=None if use_irrev else date_shifted_to_orig,
         )
 
-    for p in _iter_all_paragraphs(doc):
-        shifted_total += _replace_in_paragraph(p, _repl)
+    for para in _iter_all_paragraphs(doc):
+        shifted_total += _replace_in_paragraph(para, _repl)
 
     doc.save(str(out))
 
-    if date_shifted_to_orig:
+    if date_shifted_to_orig and sess is not None:
         sess.excel_metadata["text_shifted_dates"] = date_shifted_to_orig
         counts[EntityType.DATE.value] = shifted_total
-    sess.excel_metadata["file_ext"] = ".docx"
-    engine.vault.save_session(sess)
+    elif shifted_total:
+        counts[EntityType.DATE.value] = shifted_total
+    if sess is not None:
+        sess.excel_metadata["file_ext"] = ".docx"
+        engine.vault.save_session(sess)
 
     duration_ms = round((time.perf_counter() - t0) * 1000 + plan.duration_ms, 2)
     audit = AuditRecord(
-        session_id=sess.session_id,
+        session_id=rec_sid,
         timestamp=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         mode=plan.mode.value,
         input_type="docx",
@@ -177,10 +201,14 @@ def mask_docx(
         scaled_cells_count=0,
         shifted_dates_count=shifted_total,
         duration_ms=duration_ms,
+        max_jrt0197_level=summary["max_jrt0197_level"],
+        level_breakdown=summary["level_breakdown"],
+        processing_nature=summary["processing_nature"],
+        input_sha256=input_hash,
     )
     engine.vault.append_audit(audit)
 
-    masked_preview = "\n".join(p.text for p in _iter_all_paragraphs(doc) if p.text and p.text.strip())[:4000]
+    masked_preview = "\n".join(para.text for para in _iter_all_paragraphs(doc) if para.text and para.text.strip())[:4000]
     return sess, audit, masked_preview
 
 

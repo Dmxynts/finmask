@@ -71,6 +71,9 @@ class EntityGroup:
     count: int = 0
     enabled: bool = True
     sources: list[str] = field(default_factory=list)
+    jrt0197_level: str = ""
+    jrt0158_level: str = ""
+    nfra_category: str = ""
 
     def all_forms(self) -> list[str]:
         forms = [self.canonical]
@@ -95,6 +98,9 @@ class EntityGroup:
             "count": self.count,
             "enabled": self.enabled,
             "sources": list(self.sources),
+            "jrt0197_level": self.jrt0197_level,
+            "jrt0158_level": self.jrt0158_level,
+            "nfra_category": self.nfra_category,
         }
 
     @classmethod
@@ -109,6 +115,9 @@ class EntityGroup:
             count=int(data.get("count", 0)),
             enabled=bool(data.get("enabled", True)),
             sources=list(data.get("sources", [])),
+            jrt0197_level=str(data.get("jrt0197_level", "")),
+            jrt0158_level=str(data.get("jrt0158_level", "")),
+            nfra_category=str(data.get("nfra_category", "")),
         )
 
 
@@ -157,6 +166,8 @@ class MaskPlan:
     detections: list[Detection] = field(default_factory=list)
     column_plans: list[ExcelColumnPlan] = field(default_factory=list)
     date_shift_enabled: bool = False
+    irreversible: bool = False
+    compliance_summary: dict[str, Any] = field(default_factory=dict)
     duration_ms: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -166,6 +177,8 @@ class MaskPlan:
             "detections": [d.to_dict() for d in self.detections],
             "column_plans": [c.to_dict() for c in self.column_plans],
             "date_shift_enabled": self.date_shift_enabled,
+            "irreversible": self.irreversible,
+            "compliance_summary": dict(self.compliance_summary),
             "duration_ms": self.duration_ms,
         }
 
@@ -182,6 +195,10 @@ class AuditRecord:
     scaled_cells_count: int = 0
     shifted_dates_count: int = 0
     duration_ms: float = 0.0
+    max_jrt0197_level: str = "L1"
+    level_breakdown: dict[str, int] = field(default_factory=dict)
+    processing_nature: str = "reversible_deid"
+    input_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -193,4 +210,8 @@ class AuditRecord:
             "scaled_cells_count": self.scaled_cells_count,
             "shifted_dates_count": self.shifted_dates_count,
             "duration_ms": self.duration_ms,
+            "max_jrt0197_level": self.max_jrt0197_level,
+            "level_breakdown": dict(self.level_breakdown),
+            "processing_nature": self.processing_nature,
+            "input_sha256": self.input_sha256,
         }

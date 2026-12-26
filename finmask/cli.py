@@ -40,30 +40,37 @@ def _cmd_demo_data(args: argparse.Namespace) -> int:
 
 
 def _cmd_mask(args: argparse.Namespace) -> int:
+    import json
+
     engine = FinMaskEngine()
     mode = MaskMode(args.mode)
     inp = Path(args.input)
     ext = inp.suffix.lower()
     out = Path(args.output) if args.output else inp.with_name(f"{inp.stem}.masked{inp.suffix}")
     custom = [x.strip() for x in args.custom.split(",") if x.strip()] if args.custom else None
+    irrev = bool(getattr(args, "irreversible", False))
 
     if ext in (".xlsx", ".csv"):
         plan, _ = analyze_excel(engine, inp, mode=mode, custom_terms=custom, backend=args.backend)
-        sess, audit, details = mask_excel(engine, inp, out, plan)
-        print(f"Masked {ext}: {out} | session_id={sess.session_id} | scale_factor={sess.scale_factor}")
+        sess, audit, details = mask_excel(engine, inp, out, plan, irreversible=irrev)
+        sid_label = sess.session_id if sess else f"{audit.session_id} (NO_VAULT)"
+        k_label = sess.scale_factor if sess else "UNSTORED"
+        print(f"Masked {ext}: {out} | session_id={sid_label} | scale_factor={k_label} | max_level={audit.max_jrt0197_level} | nature={audit.processing_nature}")
         print(f"Scaled cells: {audit.scaled_cells_count} | Shifted dates: {audit.shifted_dates_count} | Duration: {audit.duration_ms}ms")
         for rp in details.get("ratio_proofs", []):
             print(f"  Ratio proof [{rp['sheet']}::{rp['header']}]: max_error={rp['max_ratio_error']:.2e}")
     elif ext == ".docx":
         plan, _ = analyze_docx(engine, inp, mode=mode, custom_terms=custom, backend=args.backend)
-        sess, audit, _ = mask_docx(engine, inp, out, plan)
-        print(f"Masked .docx: {out} | session_id={sess.session_id} | Duration: {audit.duration_ms}ms")
+        sess, audit, _ = mask_docx(engine, inp, out, plan, irreversible=irrev)
+        sid_label = sess.session_id if sess else f"{audit.session_id} (NO_VAULT)"
+        print(f"Masked .docx: {out} | session_id={sid_label} | max_level={audit.max_jrt0197_level} | nature={audit.processing_nature} | Duration: {audit.duration_ms}ms")
     else:
         text = inp.read_text(encoding="utf-8")
         plan = engine.analyze_text(text, mode=mode, custom_terms=custom, backend=args.backend)
-        masked, sess, audit = engine.apply_text(text, plan)
+        masked, sess, audit = engine.apply_text(text, plan, irreversible=irrev)
         out.write_text(masked, encoding="utf-8")
-        print(f"Masked text: {out} | session_id={sess.session_id} | Duration: {audit.duration_ms}ms")
+        sid_label = sess.session_id if sess else f"{audit.session_id} (NO_VAULT)"
+        print(f"Masked text: {out} | session_id={sid_label} | max_level={audit.max_jrt0197_level} | nature={audit.processing_nature} | Duration: {audit.duration_ms}ms")
     return 0
 
 
@@ -98,9 +105,14 @@ def _cmd_vault(args: argparse.Namespace) -> int:
                 f"scaled={s['scaled_cells_count']} | dates={s['shifted_dates_count']} | {s['created_at']}"
             )
     elif args.vault_action == "burn":
-        ok = engine.vault.burn(args.session_id)
-        print("Burned:" if ok else "Not found:", args.session_id)
-        return 0 if ok else 1
+        import json
+
+        cert = engine.vault.burn_with_certificate(args.session_id)
+        if cert is None:
+            print("Not found:", args.session_id)
+            return 1
+        print(json.dumps(cert, ensure_ascii=False, indent=2))
+        return 0
     return 0
 
 
@@ -257,6 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mask.add_argument("--mode", choices=["research", "diligence"], default="research")
     p_mask.add_argument("--custom", default="", help="Comma-separated custom sensitive terms")
     p_mask.add_argument("--backend", choices=["default", "gliner", "ollama"], default="default")
+    p_mask.add_argument("--irreversible", action="store_true", help="Irreversible anonymization (no Vault written; PIPL Art. 4/73)")
     p_mask.set_defaults(func=_cmd_mask)
 
     p_rest = sub.add_parser("restore", help="Restore a masked file using session ID")
